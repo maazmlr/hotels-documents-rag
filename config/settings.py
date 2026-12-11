@@ -43,8 +43,11 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
     'rest_framework',
+    'drf_spectacular',
     'llms',
     'rooms',
+    'guests',
+    'bookings',
 ]
 
 MIDDLEWARE = [
@@ -120,6 +123,10 @@ LANGUAGE_CODE = 'en-us'
 
 TIME_ZONE = 'UTC'
 
+# Used to decide what "today" is when validating check-in dates.
+HOTEL_TIME_ZONE = 'Asia/Karachi'
+CURRENCY = 'PKR'
+
 USE_I18N = True
 
 USE_TZ = True
@@ -144,4 +151,19 @@ MAILERS = {
 REST_FRAMEWORK = {
     'DEFAULT_PAGINATION_CLASS': 'rest_framework.pagination.PageNumberPagination',
     'PAGE_SIZE': 10,
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    # Keyed by client IP. All frontend traffic arrives from the Next.js server,
+    # so in practice these limits apply to the whole site.
+    'DEFAULT_THROTTLE_RATES': {
+        'availability': '120/min',
+        'booking_create': '30/min',
+        'booking_lookup': '30/min',
+    },
+}
+
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'Hotels Docs RAG API',
+    'DESCRIPTION': 'Hotel management API',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
 }

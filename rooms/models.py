@@ -1,3 +1,4 @@
+from django.core.validators import MinValueValidator
 from django.db import models
 
 
@@ -67,6 +68,25 @@ class RatePlan(models.Model):
         default=CancellationType.FLEXIBLE,
     )
     is_active = models.BooleanField(default=True)
+    cancellation_terms = models.TextField(blank=True)
 
     def __str__(self):
         return self.name
+
+
+class RoomTypeRate(models.Model):
+    """Nightly price (PKR) of one room of a type under a rate plan."""
+
+    room_type = models.ForeignKey(RoomType, on_delete=models.CASCADE, related_name='rates')
+    rate_plan = models.ForeignKey(RatePlan, on_delete=models.CASCADE, related_name='rates')
+    nightly_rate = models.DecimalField(max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+
+    class Meta:
+        ordering = ['room_type', 'rate_plan']
+        constraints = [
+            models.UniqueConstraint(fields=['room_type', 'rate_plan'], name='unique_rate_per_room_type_and_plan'),
+            models.CheckConstraint(condition=models.Q(nightly_rate__gte=0), name='room_type_rate_gte_0'),
+        ]
+
+    def __str__(self):
+        return f'{self.room_type} / {self.rate_plan}: {self.nightly_rate}'
