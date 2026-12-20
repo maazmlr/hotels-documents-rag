@@ -49,9 +49,10 @@ Backend verification:
 - Serializer fields checked in `rooms/serializers.py`; response checked with curl against http://127.0.0.1:8000.
 
 Notes:
+- **Added 2026-12-11 (not yet used by the frontend):** each RoomType also has `size_sqft: number | null`, `image: string (absolute URL) | null` and `image_alt: string`. These can replace `roomExtras` in `content/site.ts`.
 - Data mismatch with hotel content: Django Standard bed is "1 Double Bed", hotel content says "1 Queen Bed". Frontend shows Django's value. Backend/hotel owner to reconcile.
 - Amenities are one comma-separated string, not a list; frontend splits on commas. A structured list would be more robust (nice to have, not blocking).
-- Room size and images are not in Django; they live in `content/site.ts` keyed by lower-cased `name`. A new room type added in Django will render without image or size until content is added.
+- The frontend still reads room size and images from `content/site.ts`, keyed by lower-cased `name`.
 
 ---
 
@@ -298,6 +299,45 @@ Backend verification:
 
 ---
 
+## API-010: Site content
+
+Status: READY_FOR_INTEGRATION (2026-12-11)
+
+Feature: Hotel details, contact, page text, facilities, policies and photos.
+Purpose: Replace the static content in `content/site.ts` and the hardcoded page text. Editable in Django admin.
+
+Method: GET
+
+Endpoint: `/api/content/`
+
+Authentication: None.
+
+Response 200 (not paginated):
+```
+{
+  hotel: {name, short_name, tagline, type, category, location, address,
+          short_description, long_description: string[], languages: string[], target_guests: string[],
+          phone, email, website, reception_hours, enquiry_hours, instagram, facebook,
+          sample_notice, policies_notice, total_rooms: number} | null,
+  pages: {[slug]: {slug, title, description, body: string[], notice}},
+  facilities: [{title, description, icon, group}],
+  policies: [{title, items: string[]}],
+  photos: [{placement: "hero"|"about"|"facilities"|"gallery", image: string, alt, caption}]
+}
+```
+Page slugs: `home`, `about`, `rooms`, `facilities`, `gallery`, `contact`. Lists are already in display order.
+
+Frontend usage: Not integrated. `tel:` links and navigation stay in the frontend. Image URLs point at Django, so `next.config.ts` must allow that host for `next/image`.
+
+Backend verification:
+- `content/` app; tests in `content/tests.py`; response and an image URL checked with curl.
+
+Notes:
+- Address, phone, email, website, hours, policies and photos are placeholder or sample values.
+- Media files are served by Django only when `DEBUG` is on; production needs a media server.
+
+---
+
 ## Integration Summary
 
 | API ID | Feature | Status |
@@ -311,13 +351,14 @@ Backend verification:
 | API-007 | Booking lookup by reference | READY_FOR_INTEGRATION |
 | API-008 | CORS and server-to-server access | PENDING (informational) |
 | API-009 | Unauthenticated guest and booking CRUD | READY_FOR_INTEGRATION (fixed) |
+| API-010 | Site content | READY_FOR_INTEGRATION |
 
 ## Backend Decisions
 
 - Currency: DECIDED. PKR, stated in price responses.
 - Booking status on creation: DECIDED. `confirmed` immediately.
 - Customer-facing booking reference format: OPEN. Currently a UUID.
-- Source of room size, images and structured amenities: OPEN. Currently held in the frontend `content/site.ts`.
+- Source of room size and images: DECIDED. Django (API-001, API-010). Structured amenities: OPEN.
 - Standard room bed text ("1 Double Bed" in Django vs "1 Queen Bed" in hotel content): OPEN.
 - Cancellation text: Django now returns `cancellation_terms` per rate plan (sample wording, to be confirmed). Payment and other policy text: OPEN.
 - Static copy vs Django amenities: OPEN.
