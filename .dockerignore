@@ -1,0 +1,13 @@
+.git
+.venv
+.env
+.env.*
+!.env.example
+media/
+staticfiles/
+db.sqlite3
+__pycache__/
+*.pyc
+deploy/
+docs/
+.claude
