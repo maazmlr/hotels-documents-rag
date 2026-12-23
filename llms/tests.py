@@ -1,6 +1,8 @@
 import hashlib
+import json
 import math
 import uuid
+from datetime import timedelta
 from unittest import mock
 
 import httpx2
@@ -11,7 +13,10 @@ from django.test import TestCase, override_settings
 from google.genai import errors, types
 
 from content.models import Faq, Facility, HotelInfo, Policy
-from rooms.models import RatePlan, RoomType, RoomTypeRate
+from bookings.availability import hotel_today
+from bookings.models import Booking
+from guests.models import Guest
+from rooms.models import RatePlan, Room, RoomType, RoomTypeRate
 
 from . import gemini, knowledge, tools
 from .models import ChatMessage, ChatSession, KnowledgeChunk
@@ -448,8 +453,135 @@ class ChatFallbackViewTests(ChatTestCase):
 class ToolRegistryTests(TestCase):
     def test_declarations(self):
         names = [d.name for d in tools.declarations().function_declarations]
-        self.assertEqual(names, ['search_knowledge'])
+        self.assertEqual(names, ['search_knowledge', 'check_availability', 'get_room_rates'])
 
     def test_search_knowledge_empty(self):
         with mock.patch('llms.tools.knowledge.search', return_value=[]):
             self.assertEqual(tools.call('search_knowledge', {'query': 'x'}), {'results': []})
+
+
+class BookingToolsTestCase(TestCase):
+    def setUp(self):
+        self.room_type = RoomType.objects.create(
+            name='double', description='d', bed_configuration='b', min_capacity=1, max_capacity=2,
+        )
+        for number in ('1', '2'):
+            Room.objects.create(room_number=number, room_type=self.room_type, price_per_night=5000)
+        self.plan = RatePlan.objects.create(
+            name='Flexible', board_basis='bed_and_breakfast', cancellation_terms='Free until 48h.',
+        )
+        RoomTypeRate.objects.create(room_type=self.room_type, rate_plan=self.plan, nightly_rate='12500.00')
+        self.check_in = hotel_today() + timedelta(days=10)
+        self.check_out = self.check_in + timedelta(days=3)
+
+    def check(self, **overrides):
+        args = {'check_in': str(self.check_in), 'check_out': str(self.check_out), 'adults': 2, **overrides}
+        return tools.call('check_availability', args)
+
+
+class CheckAvailabilityToolTests(BookingToolsTestCase):
+    def test_happy_path(self):
+        result = self.check()
+        json.dumps(result)
+        self.assertEqual(result['check_in'], str(self.check_in))
+        self.assertEqual(result['nights'], 3)
+        self.assertEqual((result['adults'], result['children'], result['rooms']), (2, 0, 1))
+        self.assertEqual(result['currency'], 'PKR')
+        self.assertNotIn('note', result)
+        [room] = result['results']
+        self.assertEqual(room['room_type_id'], self.room_type.pk)
+        self.assertEqual(room['room_type'], 'Double Room')
+        self.assertEqual(room['available_rooms'], 2)
+        self.assertEqual(room['rate_plans'], [{
+            'rate_plan_id': self.plan.pk,
+            'name': 'Flexible',
+            'board_basis': 'bed_and_breakfast',
+            'cancellation_type': 'flexible',
+            'cancellation_terms': 'Free until 48h.',
+            'nightly_rate': '12500.00',
+            'total_price': '37500.00',
+        }])
+
+    def test_total_covers_all_rooms(self):
+        result = self.check(adults=3, rooms=2)
+        self.assertEqual(result['results'][0]['rate_plans'][0]['total_price'], '75000.00')
+
+    def test_past_check_in_is_error_string(self):
+        result = self.check(check_in=str(hotel_today() - timedelta(days=1)))
+        self.assertEqual(list(result), ['error'])
+        self.assertIn('check_in', result['error'])
+        self.assertIn('past', result['error'])
+
+    def test_check_out_before_check_in(self):
+        result = self.check(check_out=str(self.check_in - timedelta(days=1)))
+        self.assertIsInstance(result['error'], str)
+        self.assertIn('check_out', result['error'])
+
+    def test_too_many_guests_gives_note(self):
+        result = self.check(adults=5)
+        self.assertEqual(result['results'], [])
+        self.assertIn('No room type fits', result['note'])
+        json.dumps(result)
+
+    def test_fully_booked(self):
+        guest = Guest.objects.create(full_name='Other', email='other@example.com')
+        Booking.objects.create(
+            guest=guest, room_type=self.room_type, rate_plan=self.plan, rooms_count=2,
+            check_in=self.check_in, check_out=self.check_out,
+            nightly_rate=12500, total_price=75000, status=Booking.Status.CONFIRMED,
+        )
+        result = self.check()
+        self.assertEqual(result['results'], [])
+        self.assertIn('note', result)
+
+    def test_integer_like_floats_accepted(self):
+        result = self.check(adults=2.0, children=0.0, rooms=1.0)
+        self.assertNotIn('error', result)
+        self.assertEqual(len(result['results']), 1)
+
+
+class GetRoomRatesToolTests(BookingToolsTestCase):
+    def test_rates(self):
+        inactive = RatePlan.objects.create(name='Old', is_active=False)
+        RoomTypeRate.objects.create(room_type=self.room_type, rate_plan=inactive, nightly_rate=1)
+        cheap = RatePlan.objects.create(name='Saver', cancellation_type='non_refundable')
+        RoomTypeRate.objects.create(room_type=self.room_type, rate_plan=cheap, nightly_rate='10000.00')
+        result = tools.call('get_room_rates', {})
+        json.dumps(result)
+        self.assertEqual(result['currency'], 'PKR')
+        self.assertIn('check_availability', result['note'])
+        [room] = result['room_types']
+        self.assertEqual(room['room_type'], 'Double Room')
+        self.assertEqual(room['capacity'], '1-2')
+        self.assertEqual([r['name'] for r in room['rates']], ['Flexible', 'Saver'])
+        self.assertEqual(room['rates'][0], {
+            'rate_plan_id': self.plan.pk, 'name': 'Flexible', 'board_basis': 'bed_and_breakfast',
+            'cancellation_type': 'flexible', 'nightly_rate': '12500.00',
+        })
+
+    def test_no_rates(self):
+        RoomTypeRate.objects.all().delete()
+        self.assertEqual(tools.call('get_room_rates', {})['room_types'], [])
+
+
+class AvailabilityChatTests(ChatTestCase):
+    def test_function_response_contains_results(self):
+        room_type = RoomType.objects.create(
+            name='double', description='d', bed_configuration='b', min_capacity=1, max_capacity=2,
+        )
+        Room.objects.create(room_number='1', room_type=room_type, price_per_night=5000)
+        plan = RatePlan.objects.create(name='Flexible')
+        RoomTypeRate.objects.create(room_type=room_type, rate_plan=plan, nightly_rate='12500.00')
+        check_in = hotel_today() + timedelta(days=5)
+        generate = self.patch_generate(side_effect=[
+            call_response('check_availability', {
+                'check_in': str(check_in), 'check_out': str(check_in + timedelta(days=2)), 'adults': 2.0,
+            }),
+            text_response('We have a Double Room for PKR 25,000.'),
+        ])
+        response = self.post(message=f'Room for 2 from {check_in} for 2 nights?')
+        self.assertEqual(response.json()['reply'], 'We have a Double Room for PKR 25,000.')
+        result = generate.call_args_list[1].args[0][2].parts[0].function_response
+        self.assertEqual(result.name, 'check_availability')
+        self.assertEqual(result.response['results'][0]['room_type'], 'Double Room')
+        self.assertEqual(result.response['results'][0]['rate_plans'][0]['total_price'], '25000.00')
