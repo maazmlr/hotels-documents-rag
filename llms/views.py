@@ -10,6 +10,8 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
+from bookings.serializers import PublicBookingSerializer
+
 from . import chat, gemini
 from .models import ChatSession
 from .serializers import (
@@ -55,7 +57,7 @@ class ChatView(APIView):
             session = ChatSession.objects.create()
 
         try:
-            answer = chat.reply(session, data['message'])
+            answer, booking = chat.reply(session, data['message'])
         except ImproperlyConfigured:
             logger.exception('Chat is not configured')
             _discard(session, is_new)
@@ -70,7 +72,11 @@ class ChatView(APIView):
             logger.exception('Gemini request timed out')
             _discard(session, is_new)
             return _error(BUSY, status.HTTP_503_SERVICE_UNAVAILABLE)
-        return Response({'session_id': session.pk, 'reply': answer})
+        return Response({
+            'session_id': session.pk,
+            'reply': answer,
+            'booking': PublicBookingSerializer(booking).data if booking else None,
+        })
 
 
 class ChatHistoryView(APIView):

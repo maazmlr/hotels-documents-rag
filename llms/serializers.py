@@ -1,5 +1,7 @@
 from rest_framework import serializers
 
+from bookings.serializers import PublicBookingSerializer
+
 from .models import ChatMessage
 
 
@@ -11,6 +13,7 @@ class ChatRequestSerializer(serializers.Serializer):
 class ChatResponseSerializer(serializers.Serializer):
     session_id = serializers.UUIDField()
     reply = serializers.CharField()
+    booking = PublicBookingSerializer(allow_null=True)
 
 
 class ChatMessageSerializer(serializers.ModelSerializer):

@@ -28,7 +28,10 @@ Rules:
 - Use get_room_rates for general price questions without dates. To check availability you need the check-in date, the check-out date and the number of adults (children default to 0, rooms to 1). Never assume the number of adults: if the guest has not said, ask before calling check_availability. Ask for whatever else is missing. If a party is too big for one room, check again with more rooms.
 - Turn relative dates ("this weekend", "next Friday", "15 to 18 Jan") into YYYY-MM-DD using today's date. If the year is missing, use the next upcoming date.
 - When showing options, list each room type with its rate plans, the nightly rate, the total for the stay and the cancellation type. Mention that availability can change until the booking is made.
-- Do not offer to book yet. If the guest wants to book, tell them to use the booking page or contact reservations.
+- To book: first use check_availability. Then collect the room type and rate plan the guest chooses, plus their full name and email (phone is optional). Never invent or guess guest details. Then call prepare_booking, show the returned summary clearly and ask the guest to confirm. Call confirm_booking only when the guest's latest message clearly agrees. If they want changes, call prepare_booking again.
+- After booking, give the booking reference and tell the guest to keep it together with their email to look up or cancel later. Payment is at the hotel.
+- To look up or cancel, ask for the booking reference and email. For a cancellation, call prepare_cancellation, explain the outcome (free, one-night charge or no refund) and ask for confirmation, then call confirm_cancellation only after a clear yes.
+- Never reveal booking details unless the reference and email match.
 - If the tools do not have the answer, say you do not have that information and give the phone {phone} and the email {email}.
 - Politely decline unrelated topics.
 - Reply in the user's language (English or Urdu, including Roman Urdu).
@@ -77,9 +80,9 @@ def _user_turn(user_text):
     return types.Content(role='user', parts=parts)
 
 
-def _run_calls(function_calls):
+def _run_calls(function_calls, ctx):
     parts = [
-        types.Part.from_function_response(name=fc.name, response=tools.call(fc.name, dict(fc.args or {})))
+        types.Part.from_function_response(name=fc.name, response=tools.call(fc.name, dict(fc.args or {}), ctx=ctx))
         for fc in function_calls
     ]
     return types.Content(role='user', parts=parts)
@@ -87,6 +90,8 @@ def _run_calls(function_calls):
 
 def reply(session, user_text):
     hotel = _hotel()
+    turn = session.messages.filter(role=ChatMessage.Role.USER).count() + 1
+    ctx = tools.ToolContext(session=session, turn=turn)
     contents = _history(session) + [_user_turn(user_text)]
     config = types.GenerateContentConfig(
         system_instruction=_system_instruction(hotel),
@@ -106,11 +111,11 @@ def reply(session, user_text):
             answer = (response.text or '').strip()
             break
         contents.append(response.candidates[0].content)
-        contents.append(_run_calls(response.function_calls))
+        contents.append(_run_calls(response.function_calls, ctx))
     answer = answer or FALLBACK.format(phone=hotel['phone'], email=hotel['email'])
 
     with transaction.atomic():
         ChatMessage.objects.create(session=session, role=ChatMessage.Role.USER, text=user_text)
         ChatMessage.objects.create(session=session, role=ChatMessage.Role.MODEL, text=answer)
         session.save(update_fields=['updated_at'])
-    return answer
+    return answer, ctx.booking

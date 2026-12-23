@@ -29,6 +29,8 @@ class ChatSession(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    # A booking or cancellation the guest still has to confirm in a later turn.
+    pending_action = models.JSONField(null=True, blank=True)
 
     def __str__(self):
         return str(self.id)

@@ -453,7 +453,10 @@ class ChatFallbackViewTests(ChatTestCase):
 class ToolRegistryTests(TestCase):
     def test_declarations(self):
         names = [d.name for d in tools.declarations().function_declarations]
-        self.assertEqual(names, ['search_knowledge', 'check_availability', 'get_room_rates'])
+        self.assertEqual(names, [
+            'search_knowledge', 'check_availability', 'get_room_rates', 'prepare_booking', 'confirm_booking',
+            'lookup_booking', 'prepare_cancellation', 'confirm_cancellation',
+        ])
 
     def test_search_knowledge_empty(self):
         with mock.patch('llms.tools.knowledge.search', return_value=[]):
@@ -585,3 +588,334 @@ class AvailabilityChatTests(ChatTestCase):
         self.assertEqual(result.name, 'check_availability')
         self.assertEqual(result.response['results'][0]['room_type'], 'Double Room')
         self.assertEqual(result.response['results'][0]['rate_plans'][0]['total_price'], '25000.00')
+
+
+class BookingFlowTestCase(BookingToolsTestCase):
+    def setUp(self):
+        super().setUp()
+        self.session = ChatSession.objects.create()
+        self.nr_plan = RatePlan.objects.create(
+            name='Non-refundable', cancellation_type=RatePlan.CancellationType.NON_REFUNDABLE,
+            cancellation_terms='No refunds.',
+        )
+        RoomTypeRate.objects.create(room_type=self.room_type, rate_plan=self.nr_plan, nightly_rate='10000.00')
+
+    def ctx(self, turn=1):
+        self.session.refresh_from_db()
+        return tools.ToolContext(session=self.session, turn=turn)
+
+    def booking_args(self, **overrides):
+        return {
+            'check_in': str(self.check_in), 'check_out': str(self.check_out), 'adults': 2,
+            'room_type': 'Double Room', 'rate_plan': 'Flexible',
+            'full_name': 'Ali Khan', 'email': 'ali@example.com', **overrides,
+        }
+
+    def prepare(self, turn=1, **overrides):
+        return tools.call('prepare_booking', self.booking_args(**overrides), ctx=self.ctx(turn))
+
+    def confirm(self, turn=2):
+        return tools.call('confirm_booking', {}, ctx=self.ctx(turn))
+
+    def make_booking(self, days=10, plan=None, email='ali@example.com', **fields):
+        plan = plan or self.plan
+        guest, _ = Guest.objects.get_or_create(full_name='Ali Khan', email=email)
+        check_in = hotel_today() + timedelta(days=days)
+        return Booking.objects.create(**{
+            'guest': guest, 'room_type': self.room_type, 'rate_plan': plan, 'rate_plan_name': plan.name,
+            'cancellation_type': plan.cancellation_type,
+            'check_in': check_in, 'check_out': check_in + timedelta(days=2), 'total_nights': 2,
+            'nightly_rate': '12500.00', 'total_price': '25000.00', 'status': Booking.Status.CONFIRMED,
+            **fields,
+        })
+
+    def pending(self):
+        self.session.refresh_from_db()
+        return self.session.pending_action
+
+
+class PrepareBookingTests(BookingFlowTestCase):
+    def test_valid_stores_pending_and_summary(self):
+        result = self.prepare(phone='0300', special_requests='High floor')
+        self.assertEqual(result['status'], 'needs_confirmation')
+        summary = result['summary']
+        self.assertEqual(summary['room_type'], 'Double Room')
+        self.assertEqual(summary['nights'], 3)
+        self.assertEqual(summary['nightly_rate'], '12500.00')
+        self.assertEqual(summary['total_price'], '37500.00')
+        self.assertEqual(summary['guest_name'], 'Ali Khan')
+        self.assertEqual(summary['cancellation_terms'], 'Free until 48h.')
+        self.assertIn('confirm_booking', result['instruction'])
+        pending = self.pending()
+        self.assertEqual(pending['type'], 'book')
+        self.assertEqual(pending['turn'], 1)
+        json.dumps(pending)
+        self.assertFalse(Booking.objects.exists())
+
+    def test_invalid_inputs_store_nothing(self):
+        RatePlan.objects.create(name='Other')
+        cases = [
+            {'rate_plan': 'Other'},
+            {'adults': 5},
+            {'check_in': str(hotel_today() - timedelta(days=1))},
+            {'email': 'not-an-email'},
+        ]
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                self.assertIn('error', self.prepare(**overrides))
+                self.assertIsNone(self.pending())
+
+    def test_name_variants_resolve(self):
+        cases = [
+            {'room_type': 'double room'}, {'room_type': ' DOUBLE '}, {'room_type': 'Double'},
+            {'rate_plan': 'flexible'}, {'rate_plan': 'FLEXIBLE'},
+        ]
+        for overrides in cases:
+            with self.subTest(overrides=overrides):
+                result = self.prepare(**overrides)
+                self.assertEqual(result['status'], 'needs_confirmation')
+                self.assertEqual(result['summary']['room_type'], 'Double Room')
+        for name in ('non refundable', 'Non-refundable', 'non_refundable'):
+            with self.subTest(rate_plan=name):
+                result = self.prepare(rate_plan=name)
+                self.assertEqual(result['summary']['rate_plan'], 'Non-refundable')
+                self.assertEqual(self.pending()['data']['rate_plan'], self.nr_plan.pk)
+
+    def test_unknown_names_list_options_and_store_nothing(self):
+        result = self.prepare(room_type='Penthouse')
+        self.assertIn('Unknown room type "Penthouse"', result['error'])
+        self.assertIn('Double Room', result['error'])
+        self.assertIsNone(self.pending())
+        result = self.prepare(rate_plan='Gold')
+        self.assertIn('Unknown rate plan "Gold"', result['error'])
+        self.assertIn('Flexible', result['error'])
+        self.assertIn('Non-refundable', result['error'])
+        self.assertIsNone(self.pending())
+
+    def test_second_room_type_name_books_that_room_type(self):
+        twin = RoomType.objects.create(
+            name='twin', description='d', bed_configuration='b', min_capacity=1, max_capacity=2,
+        )
+        Room.objects.create(room_number='9', room_type=twin, price_per_night=5000)
+        RoomTypeRate.objects.create(room_type=twin, rate_plan=self.plan, nightly_rate='11000.00')
+        result = self.prepare(room_type='Twin Room')
+        self.assertEqual(result['summary']['room_type'], 'Twin Room')
+        self.assertEqual(self.pending()['data']['room_type'], twin.pk)
+
+    def test_no_rooms_left(self):
+        self.make_booking(days=10, check_out=self.check_out, check_in=self.check_in)
+        self.make_booking(days=10, check_out=self.check_out, check_in=self.check_in)
+        result = self.prepare()
+        self.assertIn('error', result)
+        self.assertIsNone(self.pending())
+
+    def test_new_prepare_replaces_old(self):
+        self.prepare()
+        self.prepare(full_name='Sara Ahmed')
+        self.assertEqual(self.pending()['data']['guest']['full_name'], 'Sara Ahmed')
+
+    def test_same_prepare_on_reply_turn_keeps_confirmation(self):
+        self.prepare(turn=1)
+        self.prepare(turn=2)  # model re-prepares on the guest's "yes" turn
+        self.assertEqual(self.pending()['turn'], 1)
+        self.assertEqual(self.confirm(turn=2)['status'], 'confirmed')
+
+    def test_changed_prepare_needs_new_confirmation(self):
+        self.prepare(turn=1)
+        self.prepare(turn=2, full_name='Sara Ahmed')
+        self.assertEqual(self.pending()['turn'], 2)
+        self.assertIn('has not replied', self.confirm(turn=2)['error'])
+
+
+class ConfirmBookingTests(BookingFlowTestCase):
+    def test_refused_in_same_turn(self):
+        self.prepare()
+        result = self.confirm(turn=1)
+        self.assertIn('has not replied', result['error'])
+        self.assertFalse(Booking.objects.exists())
+        self.assertIsNotNone(self.pending())
+
+    def test_refused_without_pending(self):
+        self.assertIn('error', self.confirm())
+
+    def test_refused_wrong_type(self):
+        booking = self.make_booking()
+        tools.call('prepare_cancellation', {
+            'booking_reference': str(booking.booking_reference), 'email': 'ali@example.com',
+        }, ctx=self.ctx(1))
+        self.assertIn('error', self.confirm())
+        self.assertFalse(Booking.objects.filter(status=Booking.Status.CANCELLED).exists())
+
+    def test_refused_when_expired(self):
+        self.prepare()
+        later = tools.timezone.now() + tools.PENDING_TTL + timedelta(seconds=1)
+        with mock.patch('llms.tools.timezone.now', return_value=later):
+            result = self.confirm()
+        self.assertIn('expired', result['error'])
+        self.assertFalse(Booking.objects.exists())
+        self.assertIsNone(self.pending())
+
+    def test_success(self):
+        self.prepare()
+        ctx = self.ctx(2)
+        result = tools.call('confirm_booking', {}, ctx=ctx)
+        self.assertEqual(result['status'], 'confirmed')
+        booking = Booking.objects.get()
+        self.assertEqual(booking.status, Booking.Status.CONFIRMED)
+        self.assertEqual(str(booking.total_price), '37500.00')
+        self.assertEqual(result['booking']['booking_reference'], str(booking.booking_reference))
+        self.assertEqual(ctx.booking, booking)
+        self.assertIsNone(self.pending())
+        json.dumps(result)
+
+    def test_room_taken_in_between(self):
+        self.prepare()
+        self.make_booking(check_in=self.check_in, check_out=self.check_out, total_nights=3)
+        self.make_booking(check_in=self.check_in, check_out=self.check_out, total_nights=3)
+        result = self.confirm()
+        self.assertIn('just taken', result['error'])
+        self.assertEqual(Booking.objects.count(), 2)
+        self.assertIsNone(self.pending())
+
+
+class LookupBookingTests(BookingFlowTestCase):
+    def test_match_is_case_insensitive(self):
+        booking = self.make_booking()
+        ctx = self.ctx()
+        result = tools.call('lookup_booking', {
+            'booking_reference': str(booking.booking_reference), 'email': 'ALI@example.com',
+        }, ctx=ctx)
+        self.assertEqual(result['booking']['booking_reference'], str(booking.booking_reference))
+        self.assertEqual(ctx.booking, booking)
+
+    def test_mismatches_share_one_error(self):
+        booking = self.make_booking()
+        ref = str(booking.booking_reference)
+        errors_ = set()
+        for args in (
+            {'booking_reference': ref, 'email': 'other@example.com'},
+            {'booking_reference': 'not-a-uuid', 'email': 'ali@example.com'},
+            {'booking_reference': str(uuid.uuid4()), 'email': 'ali@example.com'},
+        ):
+            ctx = self.ctx()
+            result = tools.call('lookup_booking', args, ctx=ctx)
+            errors_.add(result['error'])
+            self.assertIsNone(ctx.booking)
+        self.assertEqual(errors_, {tools.NO_MATCH})
+
+
+class CancellationTests(BookingFlowTestCase):
+    def prepare_cancel(self, booking, turn=1):
+        return tools.call('prepare_cancellation', {
+            'booking_reference': str(booking.booking_reference), 'email': 'ali@example.com',
+        }, ctx=self.ctx(turn))
+
+    def test_flexible_far_out_is_free(self):
+        result = self.prepare_cancel(self.make_booking(days=10))
+        self.assertEqual(result['summary']['cancellation_outcome'], 'free')
+        self.assertNotIn('charge', result['summary'])
+        self.assertEqual(self.pending()['type'], 'cancel')
+
+    def test_flexible_within_48h_is_one_night_charge(self):
+        result = self.prepare_cancel(self.make_booking(days=1, rooms_count=2))
+        self.assertEqual(result['summary']['cancellation_outcome'], 'one_night_charge')
+        self.assertEqual(result['summary']['charge'], '25000.00')
+
+    def test_non_refundable_has_no_refund(self):
+        result = self.prepare_cancel(self.make_booking(days=10, plan=self.nr_plan))
+        self.assertEqual(result['summary']['cancellation_outcome'], 'no_refund')
+        self.assertIn('refund', result['summary']['cancellation_text'])
+        self.assertIsNotNone(self.pending())
+
+    def test_refuses_cancelled_and_past(self):
+        for booking in (
+            self.make_booking(status=Booking.Status.CANCELLED),
+            self.make_booking(days=-3),
+        ):
+            with self.subTest(booking=booking):
+                self.assertIn('error', self.prepare_cancel(booking))
+                self.assertIsNone(self.pending())
+
+    def test_wrong_email_is_refused(self):
+        booking = self.make_booking()
+        result = tools.call('prepare_cancellation', {
+            'booking_reference': str(booking.booking_reference), 'email': 'x@example.com',
+        }, ctx=self.ctx())
+        self.assertEqual(result, {'error': tools.NO_MATCH})
+
+    def test_confirm_cancels(self):
+        booking = self.make_booking()
+        self.prepare_cancel(booking)
+        ctx = self.ctx(2)
+        result = tools.call('confirm_cancellation', {}, ctx=ctx)
+        self.assertEqual(result['status'], 'cancelled')
+        self.assertEqual(result['outcome']['kind'], 'free')
+        self.assertEqual(result['booking']['status'], 'cancelled')
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.Status.CANCELLED)
+        self.assertIsNotNone(booking.cancelled_at)
+        self.assertEqual(ctx.booking, booking)
+        self.assertIsNone(self.pending())
+
+    def test_confirm_refused_in_same_turn(self):
+        booking = self.make_booking()
+        self.prepare_cancel(booking)
+        result = tools.call('confirm_cancellation', {}, ctx=self.ctx(1))
+        self.assertIn('has not replied', result['error'])
+        booking.refresh_from_db()
+        self.assertEqual(booking.status, Booking.Status.CONFIRMED)
+
+    def test_confirm_rechecks_status(self):
+        booking = self.make_booking()
+        self.prepare_cancel(booking)
+        Booking.objects.filter(pk=booking.pk).update(status=Booking.Status.CANCELLED)
+        self.assertIn('error', tools.call('confirm_cancellation', {}, ctx=self.ctx(2)))
+        self.assertIsNone(self.pending())
+
+
+class ToolContextTests(BookingFlowTestCase):
+    def test_ctx_from_model_args_is_ignored(self):
+        fake = tools.ToolContext(session=self.session, turn=99)
+        self.prepare()
+        # The model tries to smuggle in a ctx that would pass the turn check.
+        result = tools.call('confirm_booking', {'ctx': fake}, ctx=self.ctx(1))
+        self.assertIn('has not replied', result['error'])
+
+    def test_ctx_not_passed_to_plain_tools(self):
+        self.assertEqual(
+            tools.call('get_room_rates', {'ctx': 'x'}, ctx=self.ctx())['currency'], 'PKR',
+        )
+
+
+class BookingChatTests(BookingFlowTestCase, ChatTestCase):
+    def setUp(self):
+        ChatTestCase.setUp(self)
+        BookingFlowTestCase.setUp(self)
+
+    def prepare_call(self):
+        return call_response('prepare_booking', self.booking_args())
+
+    def test_two_turn_booking(self):
+        self.patch_generate(side_effect=[
+            self.prepare_call(), text_response('Please confirm.'),
+            call_response('confirm_booking', {}), text_response('Booked!'),
+        ])
+        first = self.post(message='Book it for Ali, ali@example.com').json()
+        self.assertIsNone(first['booking'])
+        self.assertFalse(Booking.objects.exists())
+
+        second = self.post(message='yes', session_id=first['session_id']).json()
+        booking = Booking.objects.get()
+        self.assertEqual(second['reply'], 'Booked!')
+        self.assertEqual(second['booking']['booking_reference'], str(booking.booking_reference))
+        self.assertEqual(second['booking']['status'], 'confirmed')
+
+    def test_prepare_and_confirm_in_same_turn_books_nothing(self):
+        generate = self.patch_generate(side_effect=[
+            self.prepare_call(), call_response('confirm_booking', {}), text_response('Please confirm.'),
+        ])
+        body = self.post(message='Book it for Ali, ali@example.com').json()
+        self.assertFalse(Booking.objects.exists())
+        self.assertIsNone(body['booking'])
+        result = generate.call_args_list[2].args[0][-1].parts[0].function_response.response
+        self.assertIn('has not replied', result['error'])
