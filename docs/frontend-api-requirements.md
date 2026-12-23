@@ -338,6 +338,62 @@ Notes:
 
 ---
 
+## API-011: Chatbot
+
+Status: READY_FOR_INTEGRATION (backend verified against live Gemini, 2026-12-23)
+
+Feature: Chat widget on the site.
+Purpose: Let guests ask about the hotel, check availability and rates, and book, look up or cancel a booking in conversation. Django owns the conversation, the hotel knowledge and all prices; the frontend only shows messages.
+
+Method: POST
+
+Endpoint: `/api/chat/`
+
+Authentication: None. Rate limited to 20 requests/minute.
+
+Request body: `{"message": "string, 1-1000 chars", "session_id": "uuid, optional"}`
+
+Response 200:
+`{session_id: uuid, reply: string, booking: Booking | null}`
+`booking` is the same object as the API-006 201 response: `{booking_reference, status, guest: {full_name, email, phone}, room_type, room_type_name, rate_plan, rate_plan_name, check_in, check_out, adults, children, rooms_count, nightly_rate, total_nights, total_price, currency, cancellation_type, cancellation_terms, special_requests}`.
+
+When `booking` is set: a booking was confirmed, looked up or cancelled during this message. Check `status` to tell which: `confirmed` for a new booking, `cancelled` after a cancellation, and the booking's current status for a lookup. It is `null` for every other message, including while a booking is only being prepared.
+
+Session handling: Store `session_id` (for example in localStorage) and send it with every message. A missing or unknown id starts a new conversation. The server uses the last 10 messages as context.
+
+Errors:
+- 400 `{field: [messages]}` (DRF validation, e.g. empty or over-long `message`, invalid `session_id`).
+- 429 when rate limited (20/min).
+- 503 `{"detail": "..."}`: the assistant is busy (free Gemini quota or timeout). Show `detail` and let the user retry. A not-configured API key also returns 503, with the "unavailable" text.
+- 502 `{"detail": "..."}`: the assistant is unavailable. Show `detail`.
+- A failed first message does not create a session; keep the same id for retries once you have one.
+
+Latency: Replies typically take 3-15 s (the model may call several tools). Show a typing indicator and use a request timeout of at least 60 s, which is more than the 8 s default in API-008. Do not retry automatically; a retry could repeat a booking step.
+
+Restore a conversation: `GET /api/chat/{session_id}/` returns `{session_id, messages: [{role: "user" | "model", text, created_at}]}` in order. 404 `{"detail": "..."}` if the id is unknown. No authentication; the session id is the only secret, so treat it as private.
+
+Reply format: Plain text with line breaks and simple `- ` lists; render newlines. The model may occasionally use `**bold**`; use a minimal markdown renderer or strip it. No headings or HTML.
+
+Booking flow as the user sees it:
+1. Guest gives dates and adults; the bot shows options and prices (from Django, in PKR).
+2. Guest picks a room type and rate plan and gives full name and email (phone optional).
+3. The bot shows a summary and asks to confirm. It books only after the guest says yes in a later message (the pending summary expires after 15 minutes).
+4. The reply gives the booking reference, and `booking` is set; a booking card can be shown from it. The reference is `booking.booking_reference`. Payment is at the hotel.
+5. Lookup and cancellation need the reference and the booking email, and cancellation also asks for confirmation first.
+
+Frontend usage: Not integrated yet. Proxy through a Next.js route handler (see API-008), whitelisting `message` and `session_id`.
+
+Backend verification:
+- `llms/views.py`, `llms/chat.py`, `llms/tools.py`, `llms/serializers.py`. Run against live Gemini on 2026-12-23. Models are tried in order (`GEMINI_CHAT_MODELS`) when one is busy; each Gemini call has a 20 s timeout.
+
+Notes:
+- Throttling is keyed by client IP and all traffic arrives from the Next.js server, so the 20/min limit applies to the **whole site** (see API-008). Revisit before real traffic.
+- Chat history and bookings made through chat are stored in Django. Retention of chat history: TO BE CONFIRMED.
+- The bot answers in English or Urdu (including Roman Urdu) and declines unrelated topics. Hotel content it relies on (address, phone, policies) is placeholder data, see API-010.
+- Gemini free-tier quota is shared by the whole site; paid quota: TO BE CONFIRMED.
+
+---
+
 ## Integration Summary
 
 | API ID | Feature | Status |
@@ -352,6 +408,7 @@ Notes:
 | API-008 | CORS and server-to-server access | PENDING (informational) |
 | API-009 | Unauthenticated guest and booking CRUD | READY_FOR_INTEGRATION (fixed) |
 | API-010 | Site content | READY_FOR_INTEGRATION |
+| API-011 | Chatbot | READY_FOR_INTEGRATION |
 
 ## Backend Decisions
 
