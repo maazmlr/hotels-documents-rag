@@ -20,6 +20,9 @@ class RoomTypeSerializer(serializers.ModelSerializer):
             'min_capacity',
             'max_capacity',
             'capacity',
+            'size_sqft',
+            'image',
+            'image_alt',
         ]
 
 

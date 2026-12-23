@@ -1,0 +1,10 @@
+mail.techxaura.pro, 161-118-191-36.sslip.io {
+    encode zstd gzip
+    handle_path /media/* {
+        root * /srv/media
+        file_server
+    }
+    handle {
+        reverse_proxy web:8000
+    }
+}

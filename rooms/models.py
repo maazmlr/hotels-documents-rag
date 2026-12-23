@@ -19,6 +19,9 @@ class RoomType(models.Model):
     amenities = models.TextField(blank=True)
     min_capacity = models.PositiveSmallIntegerField()
     max_capacity = models.PositiveSmallIntegerField()
+    size_sqft = models.PositiveIntegerField('size (sq ft)', null=True, blank=True)
+    image = models.ImageField(upload_to='rooms/', blank=True)
+    image_alt = models.CharField(max_length=200, blank=True)
 
     class Meta:
         ordering = ['min_capacity', 'name']

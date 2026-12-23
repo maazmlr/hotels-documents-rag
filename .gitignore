@@ -10,3 +10,9 @@ wheels/
 .venv
 
 .env
+
+# Uploaded files
+media/
+
+staticfiles/
+deploy/.env
