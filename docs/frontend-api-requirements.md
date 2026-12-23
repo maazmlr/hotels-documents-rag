@@ -389,7 +389,7 @@ Backend verification:
 Notes:
 - Throttling is keyed by client IP and all traffic arrives from the Next.js server, so the 20/min limit applies to the **whole site** (see API-008). Revisit before real traffic.
 - Chat history and bookings made through chat are stored in Django. Retention of chat history: TO BE CONFIRMED.
-- The bot answers in English or Urdu (including Roman Urdu) and declines unrelated topics. Hotel content it relies on (address, phone, policies) is placeholder data, see API-010.
+- The bot always answers in English and declines unrelated topics. Hotel content it relies on (address, phone, policies) is placeholder data, see API-010.
 - Gemini free-tier quota is shared by the whole site; paid quota: TO BE CONFIRMED.
 
 ---
