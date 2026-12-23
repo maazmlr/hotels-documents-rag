@@ -71,6 +71,20 @@ class Policy(models.Model):
         return self.title
 
 
+class Faq(models.Model):
+    question = models.CharField(max_length=200)
+    answer = models.TextField()
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+        verbose_name = 'FAQ'
+        verbose_name_plural = 'FAQs'
+
+    def __str__(self):
+        return self.question
+
+
 class PageText(models.Model):
     slug = models.SlugField(unique=True, help_text='Page identifier, e.g. "home" or "rooms".')
     title = models.CharField(max_length=200)

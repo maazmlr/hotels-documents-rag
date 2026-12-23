@@ -1,6 +1,6 @@
 from django.contrib import admin
 
-from .models import Facility, HotelInfo, PageText, Photo, Policy
+from .models import Facility, Faq, HotelInfo, PageText, Photo, Policy
 
 
 @admin.register(HotelInfo)
@@ -18,6 +18,12 @@ class FacilityAdmin(admin.ModelAdmin):
 @admin.register(Policy)
 class PolicyAdmin(admin.ModelAdmin):
     list_display = ['title', 'order']
+    list_editable = ['order']
+
+
+@admin.register(Faq)
+class FaqAdmin(admin.ModelAdmin):
+    list_display = ['question', 'order']
     list_editable = ['order']
 
 

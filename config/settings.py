@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
+import sys
 from pathlib import Path
 
 import environ
@@ -35,6 +36,7 @@ ALLOWED_HOSTS = env.list('ALLOWED_HOSTS', default=['localhost', '127.0.0.1'])
 # Application definition
 
 INSTALLED_APPS = [
+    'django.contrib.postgres',
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -181,3 +183,13 @@ SPECTACULAR_SETTINGS = {
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
 }
+
+GEMINI_API_KEY = env('GEMINI_API_KEY', default='')
+GEMINI_CHAT_MODEL = env('GEMINI_CHAT_MODEL', default='gemini-2.5-flash')
+GEMINI_EMBED_MODEL = env('GEMINI_EMBED_MODEL', default='gemini-embedding-001')
+GEMINI_EMBED_DIM = 768
+
+# Re-sync the knowledge index when hotel content is saved; never during tests.
+KNOWLEDGE_AUTO_SYNC = env.bool('KNOWLEDGE_AUTO_SYNC', default=True)
+if len(sys.argv) > 1 and sys.argv[1] == 'test':
+    KNOWLEDGE_AUTO_SYNC = False

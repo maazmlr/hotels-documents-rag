@@ -9,8 +9,16 @@ from rest_framework.test import APITestCase
 
 from rooms.models import RoomType
 
-from .management.commands.seed_content import PHOTOS, ROOMS
-from .models import Facility, HotelInfo, Photo
+from .management.commands.seed_content import (
+    EXTRA_FACILITIES,
+    EXTRA_POLICIES,
+    FACILITIES,
+    FAQS,
+    PHOTOS,
+    POLICIES,
+    ROOMS,
+)
+from .models import Facility, Faq, HotelInfo, Photo, Policy
 
 
 class SiteContentTests(APITestCase):
@@ -39,6 +47,7 @@ class SiteContentTests(APITestCase):
         response = self.client.get('/api/content/')
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.data['hotel'])
+        self.assertEqual(response.data['faqs'], [])
         self.assertEqual(response.data['photos'], [])
 
     def test_seeded_content(self):
@@ -48,8 +57,11 @@ class SiteContentTests(APITestCase):
         self.assertEqual(data['hotel']['languages'], ['English', 'Urdu'])
         self.assertEqual(len(data['hotel']['long_description']), 4)
         self.assertEqual(data['hotel']['total_rooms'], 0)
-        self.assertEqual(len(data['facilities']), 8)
+        self.assertEqual(len(data['facilities']), len(FACILITIES) + len(EXTRA_FACILITIES))
         self.assertEqual(data['policies'][0]['items'][0], 'Check-in: 2:00 PM')
+        self.assertEqual(len(data['policies']), len(POLICIES) + len(EXTRA_POLICIES))
+        self.assertEqual(len(data['faqs']), len(FAQS))
+        self.assertEqual(data['faqs'][0].keys(), {'question', 'answer'})
         self.assertEqual(set(data['pages']), {'home', 'about', 'rooms', 'facilities', 'gallery', 'contact'})
         self.assertTrue(data['photos'][0]['image'].startswith('http://testserver/media/photos/'))
 
@@ -68,8 +80,29 @@ class SiteContentTests(APITestCase):
         self.seed()
         self.assertEqual(HotelInfo.objects.get().phone, '+92 21 1111111')
         self.assertEqual(RoomType.objects.get().size_sqft, 999)
-        self.assertEqual(Facility.objects.count(), 8)
+        self.assertEqual(Facility.objects.count(), len(FACILITIES) + len(EXTRA_FACILITIES))
+        self.assertEqual(Policy.objects.count(), len(POLICIES) + len(EXTRA_POLICIES))
+        self.assertEqual(Faq.objects.count(), len(FAQS))
         self.assertEqual(Photo.objects.count(), len(PHOTOS))
+
+    def test_extras_added_to_previously_seeded_database(self):
+        Facility.objects.create(title='Old facility', description='d')
+        Policy.objects.create(title='Old policy', items='rule')
+        self.seed()
+        self.assertEqual(Facility.objects.count(), 1 + len(EXTRA_FACILITIES))
+        self.assertEqual(Policy.objects.count(), 1 + len(EXTRA_POLICIES))
+        self.assertTrue(Facility.objects.filter(title='Parking', order__gte=100).exists())
+        self.assertTrue(Policy.objects.filter(title='Pets').exists())
+        self.assertEqual(Faq.objects.count(), len(FAQS))
+
+    def test_extras_are_not_duplicated_and_keep_edits(self):
+        self.seed()
+        Faq.objects.filter(question=FAQS[0][0]).update(answer='Edited')
+        self.seed()
+        self.assertEqual(Faq.objects.count(), len(FAQS))
+        self.assertEqual(Faq.objects.get(question=FAQS[0][0]).answer, 'Edited')
+        self.assertEqual(Facility.objects.filter(title='Parking').count(), 1)
+        self.assertEqual(Policy.objects.filter(title='Pets').count(), 1)
 
     def test_admin_can_edit_seeded_room_type(self):
         self.client.force_login(User.objects.create_superuser('admin', password='x'))

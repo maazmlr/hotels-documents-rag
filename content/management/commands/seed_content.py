@@ -1,6 +1,8 @@
 """Initial hotel content, copied from the frontend (content/site.ts and the pages).
 
-Safe to re-run: a section that already has data is left alone.
+Safe to re-run: the base facilities, policies, photos and hotel info are only created when their
+table is empty. The extra facilities, extra policies and FAQs are added by title/question if missing,
+so databases seeded earlier pick them up too.
 """
 from pathlib import Path
 
@@ -8,7 +10,7 @@ from django.core.files import File
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from content.models import Facility, HotelInfo, PageText, Photo, Policy
+from content.models import Facility, Faq, HotelInfo, PageText, Photo, Policy
 from rooms.models import RoomType
 
 SAMPLE_NOTICE = (
@@ -70,6 +72,32 @@ FACILITIES = [
     ("English and Urdu spoken", "Our team can assist you in English and Urdu.", "languages", SERVICE),
 ]
 
+EXTRA_FACILITIES = [
+    ("Parking", "Guest parking is available on site, subject to availability (sample information).", "parking", SERVICE),
+    (
+        "Breakfast and in-room dining",
+        "Breakfast and in-room dining can be arranged through reception. Menu and charges are confirmed "
+        "by the hotel (sample information).",
+        "utensils",
+        SERVICE,
+    ),
+    (
+        "Airport transfer",
+        "Transfers to and from Jinnah International Airport can be arranged on request and are charged "
+        "separately (sample information).",
+        "car",
+        SERVICE,
+    ),
+    ("Laundry", "Laundry service is available on request for an additional charge (sample information).", "laundry", SERVICE),
+    ("Daily housekeeping", "Rooms are cleaned daily; extra towels and amenities are available on request.", "broom", SERVICE),
+    (
+        "Luggage storage",
+        "Reception can store your luggage before check-in and after check-out (sample information).",
+        "luggage",
+        SERVICE,
+    ),
+]
+
 POLICIES = [
     ("Check-in and check-out", [
         "Check-in: 2:00 PM",
@@ -99,6 +127,85 @@ POLICIES = [
         "Guests are expected to respect other hotel residents.",
         "Special requests are subject to availability.",
     ]),
+]
+
+EXTRA_POLICIES = [
+    ("Pets", [
+        "Pets are not allowed.",
+        "Assistance animals are welcome; please let us know before arrival.",
+    ]),
+    ("Extra beds and children", [
+        "All children are counted in the booking occupancy.",
+        "Children under 6 stay at no extra charge when using existing bedding.",
+        "An extra bed can be added on request, subject to availability and an additional charge.",
+    ]),
+    ("Payment methods", [
+        "Accepted at the hotel: cash in Pakistani Rupees (PKR), major credit and debit cards, and bank transfer.",
+        "Payment is made at the hotel; online payment is not available.",
+    ]),
+]
+
+FAQS = [
+    (
+        "What are the check-in and check-out times?",
+        "Check-in is from 2:00 PM and check-out is by 12:00 PM. Reception is open 24 hours (sample hours).",
+    ),
+    (
+        "Can I check in early or check out late?",
+        "Early check-in and late check-out are subject to availability. Late check-out may incur an "
+        "additional charge. Please contact reception in advance. Luggage storage is available if your room "
+        "is not ready.",
+    ),
+    (
+        "Is parking available?",
+        "Yes, guest parking is available on site, subject to availability (sample information).",
+    ),
+    (
+        "Is breakfast available?",
+        "Breakfast and in-room dining can be arranged through reception. Menu and charges are confirmed "
+        "by the hotel (sample information).",
+    ),
+    (
+        "How far is the airport, and can you arrange a transfer?",
+        "Jinnah International Airport is roughly 30 to 45 minutes away by car, depending on traffic "
+        "(sample estimate). An airport transfer can be arranged on request and is charged separately.",
+    ),
+    (
+        "What is there to see near the hotel?",
+        "The hotel is in Clifton, close to Clifton Beach and Sea View, Dolmen Mall Clifton and the "
+        "Do Darya waterfront restaurants (sample information; distances vary).",
+    ),
+    (
+        "Is Wi-Fi available?",
+        "Yes, Wi-Fi is available in every room type.",
+    ),
+    (
+        "How do I book a room?",
+        "Choose your dates and room type on our booking page, or contact our reservations team by phone "
+        "or email. Rates are shown in Pakistani Rupees (PKR).",
+    ),
+    (
+        "How do I cancel a booking?",
+        "Flexible bookings can be cancelled free of charge up to 48 hours before check-in. Cancellations "
+        "within 48 hours may incur a one-night charge. Non-refundable bookings cannot be cancelled for a "
+        "refund.",
+    ),
+    (
+        "How can I pay?",
+        "Payment is made at the hotel in cash (PKR), by major credit or debit card, or by bank transfer. "
+        "Online payment is not available.",
+    ),
+    (
+        "Do I need to show ID?",
+        "Yes, valid identification is required at check-in, and booking details must be accurate.",
+    ),
+    (
+        "Is the hotel suitable for couples and families?",
+        "Yes. We welcome couples and families. All children must be included in the booking occupancy; "
+        "children under 6 stay at no extra charge using existing bedding, and an extra bed can be added on request for "
+        "an additional charge. Our Family rooms are the roomiest option. Pets are not allowed, except "
+        "assistance animals.",
+    ),
 ]
 
 PAGES = {
@@ -165,7 +272,7 @@ ROOMS = {
 
 
 class Command(BaseCommand):
-    help = "Seed hotel info, facilities, policies, page text, photos and room sizes/images"
+    help = "Seed hotel info, facilities, policies, FAQs, page text, photos and room sizes/images"
 
     def add_arguments(self, parser):
         parser.add_argument("--images-dir", required=True, help="The frontend's public/images folder")
@@ -191,6 +298,20 @@ class Command(BaseCommand):
             for order, (title, items) in enumerate(POLICIES):
                 Policy.objects.create(title=title, items="\n".join(items), order=order)
 
+        for index, (title, description, icon, group) in enumerate(EXTRA_FACILITIES):
+            Facility.objects.get_or_create(
+                title=title,
+                defaults={"description": description, "icon": icon, "group": group, "order": 100 + index},
+            )
+
+        for index, (title, items) in enumerate(EXTRA_POLICIES):
+            Policy.objects.get_or_create(
+                title=title, defaults={"items": "\n".join(items), "order": 100 + index}
+            )
+
+        for index, (question, answer) in enumerate(FAQS):
+            Faq.objects.get_or_create(question=question, defaults={"answer": answer, "order": 100 + index})
+
         for slug, fields in PAGES.items():
             PageText.objects.get_or_create(slug=slug, defaults=fields)
 
@@ -214,5 +335,5 @@ class Command(BaseCommand):
 
         self.stdout.write(self.style.SUCCESS(
             f"Content ready: {Facility.objects.count()} facilities, {Policy.objects.count()} policies, "
-            f"{PageText.objects.count()} pages, {Photo.objects.count()} photos."
+            f"{Faq.objects.count()} FAQs, {PageText.objects.count()} pages, {Photo.objects.count()} photos."
         ))

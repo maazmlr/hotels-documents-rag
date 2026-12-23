@@ -2,7 +2,7 @@ from rest_framework import serializers
 
 from rooms.models import Room
 
-from .models import Facility, HotelInfo, PageText, Photo, Policy, lines
+from .models import Facility, Faq, HotelInfo, PageText, Photo, Policy, lines
 
 
 def paragraphs(text):
@@ -60,6 +60,12 @@ class PolicySerializer(serializers.ModelSerializer):
         return lines(policy.items)
 
 
+class FaqSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Faq
+        fields = ['question', 'answer']
+
+
 class PhotoSerializer(serializers.ModelSerializer):
     class Meta:
         model = Photo
@@ -71,4 +77,5 @@ class SiteContentSerializer(serializers.Serializer):
     pages = serializers.DictField(child=PageTextSerializer())
     facilities = FacilitySerializer(many=True)
     policies = PolicySerializer(many=True)
+    faqs = FaqSerializer(many=True)
     photos = PhotoSerializer(many=True)
