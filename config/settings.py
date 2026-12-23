@@ -174,6 +174,7 @@ REST_FRAMEWORK = {
         'availability': '120/min',
         'booking_create': '30/min',
         'booking_lookup': '30/min',
+        'chat': '20/min',
     },
 }
 
@@ -185,7 +186,10 @@ SPECTACULAR_SETTINGS = {
 }
 
 GEMINI_API_KEY = env('GEMINI_API_KEY', default='')
-GEMINI_CHAT_MODEL = env('GEMINI_CHAT_MODEL', default='gemini-2.5-flash')
+GEMINI_CHAT_MODELS = env.list(
+    'GEMINI_CHAT_MODELS',
+    default=['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+)
 GEMINI_EMBED_MODEL = env('GEMINI_EMBED_MODEL', default='gemini-embedding-001')
 GEMINI_EMBED_DIM = 768
 

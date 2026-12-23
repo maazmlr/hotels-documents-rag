@@ -1,17 +1,38 @@
+import importlib
+import logging
 import math
 from functools import lru_cache
 
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from google import genai
-from google.genai import types
+from google.genai import errors, types
+
+logger = logging.getLogger(__name__)
+
+# The SDK uses whichever of httpx2 / httpx is installed (httpx2 here).
+TIMEOUT_ERRORS = ()
+for _name in ('httpx2', 'httpx'):
+    try:
+        TIMEOUT_ERRORS += (importlib.import_module(_name).TimeoutException,)
+    except ImportError:
+        pass
 
 BATCH_SIZE = 50
+REQUEST_TIMEOUT_MS = 20_000
+FALLBACK_CODES = (429, 503, 504, 404)
+BUSY_CODES = (429, 503, 504)
 
 
 @lru_cache(maxsize=1)
 def _client(api_key):
-    return genai.Client(api_key=api_key)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=REQUEST_TIMEOUT_MS,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
+    )
 
 
 def get_client():
@@ -47,3 +68,21 @@ def embed_documents(texts):
 
 def embed_query(text):
     return _embed([text], 'RETRIEVAL_QUERY')[0]
+
+
+def generate(contents, config, models=None):
+    """Try each model in order; return (response, model that answered)."""
+    models = list(models or settings.GEMINI_CHAT_MODELS)
+    for i, model in enumerate(models):
+        try:
+            response = get_client().models.generate_content(model=model, contents=contents, config=config)
+        except errors.APIError as exc:
+            if exc.code not in FALLBACK_CODES or i == len(models) - 1:
+                raise
+            logger.warning('Gemini model %s failed with %s, trying the next one', model, exc.code)
+        except TIMEOUT_ERRORS:
+            if i == len(models) - 1:
+                raise
+            logger.warning('Gemini model %s timed out, trying the next one', model)
+        else:
+            return response, model
